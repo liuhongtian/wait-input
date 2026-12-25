@@ -26,16 +26,14 @@ pi 扩展。pi 处理任务的过程中缺少必须由用户提供的信息时�
 ## 安装
 
 ```bash
-pi install /Users/liuhongtian/Downloads/codes/tianai/pi-extensions/wait-input
+pi install npm:wait-input
 ```
 
-然后在 pi 里执行 `/reload`。只想临时试用，可以在本目录运行：
+然后在 pi 里执行 `/reload`。只想临时试用：
 
 ```bash
-pi -e ./index.ts -e ./test/demo.ts
+pi -e npm:wait-input
 ```
-
-输入 `/wait-input-demo` 会直接弹出包含全部控件的表单，不经过模型。
 
 ## 按键
 
@@ -60,3 +58,13 @@ npm install --ignore-scripts
 npm run typecheck
 npm test
 ```
+
+在源码目录运行下面的命令，再输入 `/wait-input-demo`，会直接弹出包含全部控件的表单，不经过模型：
+
+```bash
+pi -e ./index.ts -e ./test/demo.ts
+```
+
+## 许可证
+
+[MIT](./LICENSE)

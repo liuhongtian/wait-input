@@ -1,8 +1,9 @@
 {
   "name": "wait-input",
   "version": "1.0.0",
-  "private": true,
   "description": "pi 扩展：处理过程中需要用户补充信息时，弹出分步表单收集输入",
+  "author": "Liu Hongtian",
+  "license": "MIT",
   "type": "module",
   "keywords": [
     "pi-package",
@@ -13,9 +14,17 @@
       "./index.ts"
     ]
   },
+  "files": [
+    "*.ts"
+  ],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/",
+    "access": "public"
+  },
   "scripts": {
     "test": "node --test \"test/*.test.ts\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "prepublishOnly": "npm run typecheck && npm test"
   },
   "peerDependencies": {
     "@earendil-works/pi-ai": "*",
