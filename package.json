@@ -4,6 +4,12 @@
   "description": "pi 扩展：处理过程中需要用户补充信息时，弹出分步表单收集输入",
   "author": "Liu Hongtian",
   "license": "MIT",
+  "homepage": "https://github.com/liuhongtian/wait-input#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/liuhongtian/wait-input.git"
+  },
+  "bugs": "https://github.com/liuhongtian/wait-input/issues",
   "type": "module",
   "keywords": [
     "pi-package",
