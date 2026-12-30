@@ -1,6 +1,6 @@
 {
   "name": "wait-input",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "pi 扩展：处理过程中需要用户补充信息时，弹出分步表单收集输入",
   "author": "Liu Hongtian",
   "license": "MIT",
