@@ -12,19 +12,21 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { type Control, createControl, type Env, type Row } from "./controls.ts";
+import { type Control, createControl, type Env, optionRow, type Row } from "./controls.ts";
 import { displayValue, type Field, type Value, type Values } from "./schema.ts";
+import { createStyle, type Style } from "./style.ts";
 
 export type FormResult = { status: "submitted"; values: Values } | { status: "cancelled" } | { status: "aborted" };
 
 const FORM_WIDTH = 72;
+const DIALOG_TITLE = "待输入";
 
 /** 分步表单：每次一项，最后汇总确认。同一个组件供终端和 GUI 面板使用。 */
 export class WaitInputForm implements Component, Focusable {
   private readonly title: string;
   private readonly fields: Field[];
   private readonly tui: TUI;
-  private readonly theme: Theme;
+  private readonly style: Style;
   private readonly keybindings: KeybindingsManager;
   private readonly done: (result: FormResult) => void;
   private readonly env: Env;
@@ -53,14 +55,14 @@ export class WaitInputForm implements Component, Focusable {
     this.title = title;
     this.fields = fields;
     this.tui = tui;
-    this.theme = theme;
     this.keybindings = keybindings;
     this.done = done;
     this.headless = typeof (tui as Partial<TUI>).setFocus !== "function";
+    this.style = createStyle(theme, this.headless);
     this.reviewCursor = fields.length;
     this.env = {
       tui,
-      theme,
+      style: this.style,
       keybindings,
       submit: () => this.next(),
       listRows: () => Math.max(3, Math.min(10, tui.terminal.rows - 16)),
@@ -193,22 +195,35 @@ export class WaitInputForm implements Component, Focusable {
   invalidate(): void {}
 
   render(width: number): string[] {
-    const inner = Math.max(10, width - 4);
-    let body = [...this.renderHeader(inner), ...(this.field ? this.renderField(inner) : this.renderReview(inner))];
+    const { style } = this;
+    const padding = width >= 60 ? 2 : 1;
+    const inner = Math.max(10, width - 2 - padding * 2);
+    let body: Row[] = [
+      { text: "" },
+      ...this.renderHeader(inner),
+      ...(this.field ? this.renderField(inner) : this.renderReview(inner)),
+      { text: "" },
+    ];
     // 终端较矮时去掉空行，保证底部的按钮可见
     let excess = body.length + 2 - this.tui.terminal.rows;
     if (excess > 0) body = body.filter((row) => row.text !== "" || excess-- <= 0);
 
-    const border = (text: string) => this.theme.fg("borderAccent", text);
+    const side = style.accent("│");
+    const space = " ".repeat(padding);
     const framed = body.map((row): Row => {
       const text = truncateToWidth(row.text, inner);
       return {
-        text: `${border("│")} ${text}${" ".repeat(Math.max(0, inner - visibleWidth(text)))} ${border("│")}`,
-        hits: row.hits?.map((hit) => ({ ...hit, from: hit.from + 2, to: hit.to + 2 })),
+        text: side + space + text + " ".repeat(Math.max(0, inner - visibleWidth(text))) + space + side,
+        hits: row.hits?.map((hit) => ({ ...hit, from: hit.from + padding + 1, to: hit.to + padding + 1 })),
       };
     });
-    const line = "─".repeat(inner + 2);
-    this.rows = [{ text: border(`╭${line}╮`) }, ...framed, { text: border(`╰${line}╯`) }];
+    const line = "─".repeat(width - 2);
+    // GUI 面板有自己的标题栏，并且只会去掉纯横线的边框行，所以标题只写在终端的边框上
+    const title = this.headless ? "" : ` ${DIALOG_TITLE} `;
+    const top = title
+      ? style.accent("╭─") + style.accent(style.bold(title)) + style.accent(`${line.slice(visibleWidth(title) + 1)}╮`)
+      : style.accent(`╭${line}╮`);
+    this.rows = [{ text: top }, ...framed, { text: style.accent(`╰${line}╯`) }];
     return this.rows.map((row) => (this.headless ? showCursor(row.text) : row.text));
   }
 
@@ -217,66 +232,65 @@ export class WaitInputForm implements Component, Focusable {
   }
 
   private renderHeader(width: number): Row[] {
-    const { theme } = this;
-    const rows = this.wrap(theme.fg("accent", theme.bold(this.title)), width);
-    if (this.fields.length > 1) {
-      const steps = this.fields.map((field, i) => {
-        if (i === this.index) return theme.fg("accent", theme.bold(`● ${field.label}`));
-        return this.answers.has(field.id) ? theme.fg("success", `✓ ${field.label}`) : theme.fg("dim", `○ ${field.label}`);
-      });
-      const position = this.field ? `${this.index + 1}/${this.fields.length}` : "确认";
-      rows.push(...this.wrap(`${theme.fg("muted", position)}   ${steps.join("   ")}`, width));
-    }
-    rows.push({ text: "" });
-    return rows;
+    const { style } = this;
+    const count = this.fields.length;
+    if (count === 1) return [...this.wrap(style.bold(this.title), width), { text: "" }];
+
+    const position = this.field ? `${this.index + 1} / ${count}` : "确认";
+    const titleRows = this.wrap(style.bold(this.title), width - visibleWidth(position) - 2);
+    const gap = " ".repeat(Math.max(2, width - visibleWidth(titleRows[0].text) - visibleWidth(position)));
+    titleRows[0] = { text: titleRows[0].text + gap + style.muted(position) };
+
+    // 每一项一段，填满整行；项数太多放不下时连成一条
+    const spaced = count * 3 <= width;
+    const track = width - (spaced ? count - 1 : 0);
+    const bar = this.fields.map((_, i) => {
+      const length = Math.floor((track * (i + 1)) / count) - Math.floor((track * i) / count);
+      return (i <= this.index ? style.accent : style.track)("━".repeat(length));
+    });
+    return [...titleRows, { text: bar.join(spaced ? " " : "") }, { text: "" }];
   }
 
   private renderField(width: number): Row[] {
-    const { theme, field, control } = this;
+    const { style, field, control } = this;
     if (!field || !control) return [];
-    const mark = field.required ? theme.fg("error", " *") : theme.fg("dim", "（选填）");
-    const last = this.fields.length === 1;
+    const canGoBack = this.index > 0 || this.editing;
     return [
-      ...this.wrap(theme.bold(field.label) + mark, width),
-      ...(field.description ? this.wrap(theme.fg("muted", field.description), width) : []),
+      ...this.wrap(style.bold(field.label) + (field.required ? style.error(" *") : style.dim("  选填")), width),
+      ...(field.description ? this.wrap(style.muted(field.description), width) : []),
       { text: "" },
-      ...control.render(width),
-      ...(this.error ? this.wrap(theme.fg("error", `! ${this.error}`), width) : []),
+      ...control.render(width, this.error !== undefined),
+      ...(this.error ? this.wrap(style.error(`! ${this.error}`), width) : []),
       { text: "" },
       this.buttons([
-        this.index > 0 || this.editing ? [this.editing ? "返回" : "上一项", () => this.previous()] : undefined,
+        [this.fields.length === 1 ? "提交" : this.editing ? "完成" : "下一项", () => this.next()],
+        canGoBack ? [this.editing ? "返回" : "上一项", () => this.previous()] : undefined,
         field.required ? undefined : ["跳过", () => this.skip()],
-        [last ? "提交" : this.editing ? "完成" : "下一项", () => this.next()],
         ["取消", () => this.cancel()],
       ]),
+      { text: "" },
       ...this.hint(
-        [
-          control.hint,
-          this.index > 0 || this.editing ? "Shift+Tab 返回" : "",
-          field.required ? "" : "Ctrl+S 跳过",
-          "Esc 取消",
-        ],
+        [control.hint, canGoBack ? "Shift+Tab 返回" : "", field.required ? "" : "Ctrl+S 跳过", "Esc 取消"],
         width,
       ),
     ];
   }
 
   private renderReview(width: number): Row[] {
-    const { theme } = this;
-    const rows: Row[] = this.fields.flatMap((field, i): Row[] => {
+    const { style } = this;
+    const labelWidth = Math.max(...this.fields.map((f) => visibleWidth(f.label)).filter((w) => w <= width * 0.4), 0);
+    const rows = this.fields.map((field, i): Row => {
       const active = i === this.reviewCursor;
-      const value = displayValue(field, this.answers.get(field.id)).replace(/\s*\n\s*/g, " ⏎ ");
-      const label = theme.fg(active ? "accent" : "muted", `${active ? "> " : "  "}${field.label}：`);
-      return [
-        {
-          text: truncateToWidth(label + theme.fg("text", value), width),
-          hits: [{ from: 0, to: width, run: () => this.edit(i) }],
-        },
-      ];
+      const answer = this.answers.get(field.id);
+      const empty = answer === null || answer === undefined;
+      const value = empty ? "未填" : displayValue(field, answer).replace(/\s*\n\s*/g, " ⏎ ");
+      const gap = " ".repeat(Math.max(0, labelWidth - visibleWidth(field.label)) + 3);
+      const label = active ? style.accent(field.label) : style.muted(field.label);
+      return optionRow(style, label + gap + (empty ? style.dim : style.text)(value), width, active, () => this.edit(i));
     });
     const active = this.reviewCursor === this.fields.length;
     return [
-      { text: theme.bold("请确认以下内容") },
+      { text: style.bold("请确认以下内容") },
       { text: "" },
       ...rows,
       { text: "" },
@@ -285,20 +299,23 @@ export class WaitInputForm implements Component, Focusable {
           ["提交", () => this.submitAll()],
           ["取消", () => this.cancel()],
         ],
-        active ? 0 : -1,
+        active,
       ),
+      { text: "" },
       ...this.hint(["↑↓ 移动", active ? "Enter 提交" : "Enter 修改此项", "Esc 取消"], width),
     ];
   }
 
-  private buttons(items: ([label: string, run: () => void] | undefined)[], active = -1): Row {
+  /** 第一个是主按钮，位置固定，便于连续点击。primary 为 false 时 Enter 不作用在它上面。 */
+  private buttons(items: ([label: string, run: () => void] | undefined)[], primary = true): Row {
     let text = "";
     const hits: NonNullable<Row["hits"]> = [];
     for (const [i, [label, run]] of items.filter((item) => item !== undefined).entries()) {
-      const button = `[ ${label} ]`;
+      if (i > 0) text += "  ";
+      const button = `  ${label}  `;
       const from = visibleWidth(text);
       hits.push({ from, to: from + visibleWidth(button), run });
-      text += `${this.theme.fg("accent", i === active ? this.theme.bold(`>${button.slice(1, -1)}<`) : button)}  `;
+      text += i === 0 && primary ? this.style.solid(button) : this.style.soft(button);
     }
     return { text, hits };
   }
@@ -311,7 +328,7 @@ export class WaitInputForm implements Component, Focusable {
       if (lines.length > 0 && visibleWidth(joined) <= width) lines[lines.length - 1] = joined;
       else lines.push(part);
     }
-    return lines.flatMap((line) => this.wrap(this.theme.fg("dim", line), width));
+    return lines.flatMap((line) => this.wrap(this.style.dim(line), width));
   }
 }
 

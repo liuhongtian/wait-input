@@ -16,7 +16,7 @@ test("依次填写、汇总确认、返回修改", () => {
   f.press(KEY.enter);
   assert.match(f.text(), /此项必填/);
   f.press("张三", KEY.enter);
-  assert.match(f.text(), /2\/3.*✓ 姓名.*● 城市/);
+  assert.match(f.text(), /测试表单 +2 \/ 3/);
   f.press(KEY.down, KEY.enter, KEY.right, KEY.enter);
   assert.match(f.text(), /请确认以下内容/);
   assert.match(f.text(), /2026-12-26 周六/);
@@ -24,7 +24,7 @@ test("依次填写、汇总确认、返回修改", () => {
 
   f.press(KEY.up, KEY.up, KEY.enter); // 修改城市
   f.press(KEY.up, KEY.enter);
-  assert.match(f.text(), /城市：北京/);
+  assert.match(f.text(), /城市 +北京/);
   f.press(KEY.enter);
   assert.deepEqual(f.values(), { name: "张三", city: "北京", day: "2026-12-26" });
 });
@@ -99,8 +99,8 @@ test("长列表可筛选；Esc 先清空筛选", () => {
   const f = open([field("select", { options })]);
   assert.match(f.text(), /第 1 \/ 30 项/);
   f.press("27");
-  assert.match(f.text(), /> 选项 27/);
-  assert.doesNotMatch(f.text(), /选项 1 /);
+  assert.match(f.text(), /› ○ 选项 27/);
+  assert.doesNotMatch(f.text(), /选项 1\s/);
   f.press(KEY.esc);
   assert.equal(f.result(), undefined);
   assert.match(f.text(), /第 1 \/ 30 项/);
@@ -114,7 +114,7 @@ test("多选：勾选、手动输入、至少一项", () => {
   assert.match(f.text(), /至少选择一项/);
   f.press(KEY.down, KEY.down, " ", KEY.up, KEY.up, " ");
   f.press(KEY.up, " ", "丁", KEY.enter);
-  assert.match(f.text(), /\[x\] 其他：丁/);
+  assert.match(f.text(), /■ 其他：丁/);
   f.press(KEY.enter);
   assert.deepEqual(f.values(), { f: ["甲", "丙", "丁"] });
 });
@@ -144,20 +144,23 @@ test("鼠标：点日期、翻月、调时间、点按钮", () => {
   const f = open([field("datetime", { default: "2026-12-25T14:00" })]);
   f.click(" 16 ", visibleWidth);
   assert.match(f.text(), /已选：2026-12-16/);
-  f.click(">>", visibleWidth);
-  f.click("<", visibleWidth); // 第一个 < 属于 <<，退回一年
+  f.click("»", visibleWidth);
+  assert.match(f.text(), /已选：2027-12-16/);
+  f.click("«", visibleWidth);
+  f.click("›", visibleWidth);
+  f.click("‹", visibleWidth);
   assert.match(f.text(), /已选：2026-12-16/);
-  f.click("[+]", visibleWidth);
+  f.click("＋", visibleWidth);
   assert.match(f.text(), /15:00/);
-  f.click("[ 提交 ]", visibleWidth);
+  f.click("提交", visibleWidth);
   assert.match(String(f.values()?.f), /^2026-12-16T15:00/);
 });
 
 test("鼠标：点击选项即选中，汇总页点击可修改", () => {
   const f = open([{ id: "a", label: "甲", type: "select", options: ["红色", "绿色"] }, { id: "b", label: "乙", type: "text", default: "x" }]);
   f.click("绿色", visibleWidth);
-  f.click("[ 下一项 ]", visibleWidth);
-  f.click("甲：绿色", visibleWidth);
+  f.click("下一项", visibleWidth);
+  f.click("绿色", visibleWidth);
   f.click("红色", visibleWidth);
   f.press(KEY.enter);
   assert.deepEqual(f.values(), { a: "红色", b: "x" });
@@ -170,24 +173,34 @@ test("GUI 面板里能看到光标；按键提示不会从中间断开", () => {
   f.press(KEY.left);
   assert.match(f.raw().join("\n"), /\x1b\[4m乙\x1b\[24m/);
 
-  const hints = open([field("datetime", { required: false })], { width: 50 }).screen().slice(-5, -1).join("\n");
+  const hints = open([field("datetime", { required: false })], { width: 50 }).screen().slice(-6, -1).join("\n");
   assert.match(hints, /Enter\/Tab 选时间/);
   assert.match(hints, /Ctrl\+S 跳过/);
 });
 
 test("各种宽高下每行都不超宽，且 24 行终端能看到按钮", () => {
-  for (const [width, rows] of [[72, 40], [72, 24], [40, 24], [30, 20]]) {
-    const f = open(demoParams.fields, { width, rows });
+  for (const terminal of [false, true]) for (const [width, rows] of [[72, 40], [72, 24], [40, 24], [30, 20]]) {
+    const f = open(demoParams.fields, { width, rows, terminal });
     const inputs = [["主题"], [], [KEY.enter, KEY.enter], [], [" "], [], [], []];
     for (const keys of inputs) {
       const lines = f.raw();
       for (const line of lines) assert.equal(visibleWidth(line), width, JSON.stringify(line));
       if (width === 72) assert.ok(lines.length <= rows, `${rows} 行终端里高 ${lines.length} 行\n${f.text()}`);
-      assert.doesNotMatch(lines.join(""), /pi:\/?fc/);
+      if (!terminal) assert.doesNotMatch(lines.join(""), /pi:\/?fc/);
       f.press(...keys, KEY.enter);
     }
     assert.match(f.text(), /请确认以下内容/);
   }
+});
+
+test("终端边框上写着待输入；GUI 面板保持纯边框，由面板去掉", () => {
+  assert.match(open([field("text")], { terminal: true }).screen()[0], /^╭─ 待输入 ─+╮$/);
+  assert.match(open([field("text")]).screen()[0], /^╭─+╮$/);
+});
+
+test("GUI 裁掉行尾空格后，色块右侧仍有留白", () => {
+  const line = open([field("text")]).screen().find((text) => text.includes("取消"))!;
+  assert.ok(line.replace(/│$/, "").trimEnd().endsWith("  取消  \u200b"));
 });
 
 test("容忍模型的常见写法，并指出真正的错误", () => {

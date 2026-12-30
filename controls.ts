@@ -1,4 +1,3 @@
-import type { Theme } from "@earendil-works/pi-coding-agent";
 import {
   decodePrintableKey,
   Editor,
@@ -30,6 +29,7 @@ import {
   type Ymd,
 } from "./dates.ts";
 import { type Checked, checkMoment, checkText, type Field, type Option, type Value } from "./schema.ts";
+import type { Style } from "./style.ts";
 
 /** 一行内容，以及这一行里可以点击的列范围 [from, to)。 */
 export interface Row {
@@ -39,7 +39,7 @@ export interface Row {
 
 export interface Env {
   tui: TUI;
-  theme: Theme;
+  style: Style;
   keybindings: KeybindingsManager;
   /** 提交当前字段并前进；由表单调用 check()。 */
   submit: () => void;
@@ -48,7 +48,8 @@ export interface Env {
 }
 
 export interface Control {
-  render(width: number): Row[];
+  /** invalid 为 true 时，刚才的内容没有通过校验 */
+  render(width: number, invalid?: boolean): Row[];
   handleInput(data: string): void;
   check(): Checked;
   /** 控件内部有上一级可退时退一级并返回 true，否则 Esc 会取消整个表单。 */
@@ -57,7 +58,25 @@ export interface Control {
   setFocused?(focused: boolean): void;
 }
 
-const fullRow = (text: string, width: number, run: () => void): Row => ({ text, hits: [{ from: 0, to: width, run }] });
+/** 占满一行、整行可点的选项；光标所在行带底色。 */
+export function optionRow(style: Style, text: string, width: number, active: boolean, run: () => void): Row {
+  const line = truncateToWidth(`${active ? style.accent("›") : " "} ${text}`, width);
+  const padded = line + " ".repeat(Math.max(0, width - visibleWidth(line)));
+  return { text: active ? style.row(padded) : line, hits: [{ from: 0, to: width, run }] };
+}
+
+/** 输入框：一行文字，下面一条横线。 */
+function inputRows(input: Input, style: Style, width: number, invalid = false): Row[] {
+  const line = "─".repeat(width);
+  return [...input.render(width).map((text) => ({ text })), { text: invalid ? style.error(line) : style.accent(line) }];
+}
+
+/** 居中到指定列宽 */
+function center(text: string, width: number): string {
+  const space = Math.max(0, width - visibleWidth(text));
+  const left = Math.floor(space / 2);
+  return " ".repeat(left) + text + " ".repeat(space - left);
+}
 
 // ---------------------------------------------------------------- 文本
 
@@ -65,12 +84,15 @@ class TextControl implements Control {
   readonly hint = "Enter 下一项";
   private readonly input: Input;
   private readonly field: Field;
+  private readonly style: Style;
 
   constructor(field: Field, env: Env) {
     this.field = field;
+    this.style = env.style;
     this.input = new Input({
+      prompt: "",
       placeholder: field.placeholder ?? (field.type === "number" ? "请输入数字" : "请输入"),
-      placeholderStyle: (text) => env.theme.fg("dim", text),
+      placeholderStyle: env.style.dim,
     });
     if (field.default !== undefined) this.input.setValue(field.default);
     this.input.onSubmit = () => env.submit();
@@ -79,8 +101,8 @@ class TextControl implements Control {
   setFocused(focused: boolean): void {
     this.input.focused = focused;
   }
-  render(width: number): Row[] {
-    return this.input.render(width).map((text) => ({ text }));
+  render(width: number, invalid?: boolean): Row[] {
+    return inputRows(this.input, this.style, width, invalid);
   }
   handleInput(data: string): void {
     this.input.handleInput(data);
@@ -96,18 +118,19 @@ class MultilineControl implements Control {
   private readonly field: Field;
   private readonly submit: () => void;
   private readonly keybindings: KeybindingsManager;
+  private invalid = false;
 
   constructor(field: Field, env: Env) {
     this.field = field;
-    const { theme } = env;
+    const { style } = env;
     this.editor = new Editor(env.tui, {
-      borderColor: (s) => theme.fg("borderMuted", s),
+      borderColor: (s) => (this.invalid ? style.error(s) : style.accent(s)),
       selectList: {
-        selectedPrefix: (s) => theme.fg("accent", s),
-        selectedText: (s) => theme.fg("accent", s),
-        description: (s) => theme.fg("muted", s),
-        scrollInfo: (s) => theme.fg("dim", s),
-        noMatch: (s) => theme.fg("warning", s),
+        selectedPrefix: style.accent,
+        selectedText: style.accent,
+        description: style.muted,
+        scrollInfo: style.dim,
+        noMatch: style.warning,
       },
     });
     // 编辑器提交后会清空内容，而返回上一项时需要保留，所以由表单自己处理 Enter。
@@ -120,7 +143,8 @@ class MultilineControl implements Control {
   setFocused(focused: boolean): void {
     this.editor.focused = focused;
   }
-  render(width: number): Row[] {
+  render(width: number, invalid = false): Row[] {
+    this.invalid = invalid;
     return this.editor.render(width).map((text) => ({ text }));
   }
   handleInput(data: string): void {
@@ -165,12 +189,12 @@ class ListControl implements Control {
         : field.options;
     if (this.options.length > 8) {
       this.filter = new Input({
-        prompt: "筛选: ",
+        prompt: "筛选  ",
         placeholder: "输入文字缩小范围",
-        placeholderStyle: (text) => env.theme.fg("dim", text),
+        placeholderStyle: env.style.dim,
       });
     }
-    this.other = new Input({ placeholder: "请输入", placeholderStyle: (text) => env.theme.fg("dim", text) });
+    this.other = new Input({ prompt: "", placeholder: "请输入", placeholderStyle: env.style.dim });
     this.other.onSubmit = (text) => this.finishOther(text);
 
     const initial = this.multi ? field.defaults : field.default === undefined ? [] : [field.default];
@@ -204,40 +228,42 @@ class ListControl implements Control {
   }
 
   render(width: number): Row[] {
-    const { theme } = this.env;
-    if (this.typingOther) {
-      return [{ text: theme.fg("muted", "手动输入：") }, ...this.other.render(width).map((text) => ({ text }))];
-    }
+    const { style } = this.env;
+    if (this.typingOther) return [{ text: style.muted("手动输入") }, ...inputRows(this.other, style, width)];
     const rows: Row[] = [];
-    if (this.filter) rows.push(...this.filter.render(width).map((text) => ({ text })), { text: "" });
+    if (this.filter) rows.push(...inputRows(this.filter, style, width));
 
     const items = this.items();
-    if (items.length === 0) return [...rows, { text: theme.fg("warning", "没有匹配的选项") }];
+    if (items.length === 0) return [...rows, { text: style.warning("没有匹配的选项") }];
     this.cursor = Math.min(this.cursor, items.length - 1);
 
     const size = Math.max(3, this.env.listRows());
     const start = Math.max(0, Math.min(this.cursor - Math.floor(size / 2), items.length - size));
-    for (const [offset, item] of items.slice(start, start + size).entries()) {
+    const shown = items.slice(start, start + size);
+    // 说明文字对齐成一列；个别特别长的选项不参与对齐
+    const labelWidth = Math.max(...shown.map((item) => visibleWidth(item.label)).filter((w) => w <= width * 0.4), 0);
+    for (const [offset, item] of shown.entries()) {
       const index = start + offset;
       const active = index === this.cursor;
       const chosen = this.isChosen(item);
-      const mark = this.multi ? (chosen ? "[x] " : "[ ] ") : "";
-      const label = theme.fg(active ? "accent" : "text", `${active ? "> " : "  "}${mark}${item.label}`);
-      const tail = !this.multi && chosen ? theme.fg("success", " *") : "";
-      const description = item.description ? theme.fg("muted", `  ${item.description.replace(/\s+/g, " ")}`) : "";
+      const symbol = this.multi ? (chosen ? "■" : "□") : chosen ? "●" : "○";
+      const mark = chosen ? style.accent(symbol) : style.dim(symbol);
+      const label = active ? style.bold(style.accent(item.label)) : chosen ? style.accent(item.label) : style.text(item.label);
+      const gap = " ".repeat(Math.max(0, labelWidth - visibleWidth(item.label)) + 3);
+      const description = item.description ? gap + style.muted(item.description.replace(/\s+/g, " ")) : "";
       rows.push(
-        fullRow(truncateToWidth(label + tail + description, width), width, () => {
+        optionRow(style, `${mark} ${label}${description}`, width, active, () => {
           this.cursor = index;
           this.activate(item);
         }),
       );
     }
-    if (items.length > size) rows.push({ text: theme.fg("dim", `  第 ${this.cursor + 1} / ${items.length} 项`) });
+    if (items.length > size) rows.push({ text: style.dim(`  第 ${this.cursor + 1} / ${items.length} 项`) });
     // 截断的说明在这里完整显示
     const current = items[this.cursor];
-    const full = `  ${current.label}  ${current.description ?? ""}`;
-    if (current.description && visibleWidth(full) + (this.multi ? 4 : 0) + 2 > width) {
-      rows.push({ text: "" }, ...wrapTextWithAnsi(theme.fg("muted", current.description), width).map((text) => ({ text })));
+    const used = 4 + Math.max(labelWidth, visibleWidth(current.label)) + 3;
+    if (current.description && used + visibleWidth(current.description) > width) {
+      rows.push({ text: "" }, ...wrapTextWithAnsi(style.muted(current.description), width).map((text) => ({ text })));
     }
     return rows;
   }
@@ -333,7 +359,15 @@ class ListControl implements Control {
 
 type Part = "date" | "hour" | "minute";
 
-/** 日历和时间。网格只用 ASCII，避免网页字体里中文宽度不准造成错位。 */
+/** 日历每格的列宽 */
+const DAY = 4;
+/** 时间区离左边的列数：日历 28 列，再留 6 列间距 */
+const TIME_LEFT = 34;
+/** 时、分各占的列数，以及分钟的起始列 */
+const TIME_CELL = 6;
+const MINUTE_LEFT = 9;
+
+/** 日历和时间。 */
 class MomentControl implements Control {
   private readonly field: Field;
   private readonly env: Env;
@@ -418,19 +452,20 @@ class MomentControl implements Control {
     if (this.parts.includes("date")) rows = this.renderCalendar();
     if (this.parts.includes("hour")) {
       const time = this.renderTime();
-      const left = 32; // 日历占 28 列，再留 4 列间距
+      const left = TIME_LEFT;
       if (rows.length === 0) rows = time;
-      else if (width >= left + 11) {
+      else if (width >= left + MINUTE_LEFT + TIME_CELL) {
         for (const [i, row] of time.entries()) {
-          const base = rows[i + 2];
-          rows[i + 2] = {
+          const base = rows[i + 1];
+          rows[i + 1] = {
             text: base.text + " ".repeat(left - visibleWidth(base.text)) + row.text,
             hits: [...(base.hits ?? []), ...(row.hits ?? []).map((h) => ({ ...h, from: h.from + left, to: h.to + left }))],
           };
         }
       } else rows.push({ text: "" }, ...time);
     }
-    rows.push({ text: "" }, { text: truncateToWidth(this.env.theme.fg("muted", `已选：${this.summary()}`), width) });
+    const { style } = this.env;
+    rows.push({ text: "" }, { text: truncateToWidth(style.muted("已选：") + style.bold(this.summary()), width) });
     return rows;
   }
 
@@ -442,7 +477,7 @@ class MomentControl implements Control {
   }
 
   private renderCalendar(): Row[] {
-    const { theme } = this.env;
+    const { style } = this.env;
     const { y, m, d } = this.date;
     const now = today();
     const focused = this.part === "date";
@@ -450,32 +485,34 @@ class MomentControl implements Control {
       this.focusPart("date");
       this.setDate(date);
     };
-    const title = `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}`;
+    const title = center(`${y} 年 ${m} 月`, DAY * 3);
     const head: Row = {
-      text: `${theme.fg("accent", " <<  < ")}  ${theme.bold(title)}   ${theme.fg("accent", " >  >> ")}`,
+      text: [style.accent(" «   ‹  "), style.bold(title), style.accent("  ›   » ")].join(""),
       hits: [
-        { from: 0, to: 4, run: go(addMonths(this.date, -12)) },
-        { from: 4, to: 8, run: go(addMonths(this.date, -1)) },
-        { from: 19, to: 22, run: go(addMonths(this.date, 1)) },
-        { from: 22, to: 27, run: go(addMonths(this.date, 12)) },
+        { from: 0, to: DAY, run: go(addMonths(this.date, -12)) },
+        { from: DAY, to: DAY * 2, run: go(addMonths(this.date, -1)) },
+        { from: DAY * 5, to: DAY * 6, run: go(addMonths(this.date, 1)) },
+        { from: DAY * 6, to: DAY * 7, run: go(addMonths(this.date, 12)) },
       ],
     };
-    const rows: Row[] = [head, { text: theme.fg("dim", " Mo  Tu  We  Th  Fr  Sa  Su ") }];
+    // 网页字体里中文不足两列宽，七个累加起来会和日期错位，所以 GUI 里用英文缩写
+    const weekdays = style.headless ? " Mo  Tu  We  Th  Fr  Sa  Su " : " 一  二  三  四  五  六  日 ";
+    const rows: Row[] = [head, { text: style.muted(weekdays) }];
     for (const week of monthGrid(y, m)) {
       const hits: NonNullable<Row["hits"]> = [];
       const text = week
         .map((day, column) => {
-          if (day === undefined) return "    ";
+          if (day === undefined) return " ".repeat(DAY);
           const cell = { y, m, d: day };
           const key = formatDate(cell);
           const allowed =
             !(this.minDate && key < formatDate(this.minDate)) && !(this.maxDate && key > formatDate(this.maxDate));
-          if (allowed) hits.push({ from: column * 4, to: column * 4 + 4, run: go(cell) });
+          if (allowed) hits.push({ from: column * DAY, to: (column + 1) * DAY, run: go(cell) });
           const number = String(day).padStart(2);
-          if (day === d) return theme.fg(focused ? "accent" : "text", theme.bold(`[${number}]`));
-          if (!allowed) return theme.fg("dim", ` ${number} `);
+          if (day === d) return focused ? style.solid(` ${number} `) : style.soft(` ${number} `);
+          if (!allowed) return style.dim(` ${number} `);
           const isToday = y === now.y && m === now.m && day === now.d;
-          return isToday ? ` ${theme.fg("success", theme.underline(number))} ` : ` ${number} `;
+          return isToday ? ` ${style.success(style.underline(number))} ` : ` ${number} `;
         })
         .join("");
       rows.push({ text, hits });
@@ -486,28 +523,28 @@ class MomentControl implements Control {
   }
 
   private renderTime(): Row[] {
-    const { theme } = this.env;
-    const buttons = (sign: "+" | "-", delta: number): Row => ({
-      text: theme.fg("accent", ` [${sign}]   [${sign}]`),
+    const { style } = this.env;
+    const line = (hour: string, minute: string, between: string, onHour?: () => void, onMinute?: () => void): Row => ({
+      text: hour + center(between, MINUTE_LEFT - TIME_CELL) + minute,
       hits: [
-        { from: 0, to: 5, run: () => this.step("hour", delta) },
-        { from: 6, to: 11, run: () => this.step("minute", delta) },
+        ...(onHour ? [{ from: 0, to: TIME_CELL, run: onHour }] : []),
+        ...(onMinute ? [{ from: MINUTE_LEFT, to: MINUTE_LEFT + TIME_CELL, run: onMinute }] : []),
       ],
     });
+    // 用全角加减号，才能和两位数字居中对齐
+    const button = (sign: string, delta: number) => {
+      const text = style.accent(center(sign, TIME_CELL));
+      return line(text, text, "", () => this.step("hour", delta), () => this.step("minute", delta));
+    };
     const cell = (part: Part, value: number) => {
-      const text = String(value).padStart(2, "0");
-      return this.part === part ? theme.fg("accent", theme.bold(`[${text}]`)) : ` ${text} `;
+      const text = center(String(value).padStart(2, "0"), TIME_CELL);
+      return this.part === part ? style.solid(text) : style.soft(text);
     };
     return [
-      buttons("+", 1),
-      {
-        text: `${cell("hour", this.time.h)} : ${cell("minute", this.time.mi)}`,
-        hits: [
-          { from: 0, to: 5, run: () => this.focusPart("hour") },
-          { from: 6, to: 11, run: () => this.focusPart("minute") },
-        ],
-      },
-      buttons("-", -1),
+      line(style.muted(center("时", TIME_CELL)), style.muted(center("分", TIME_CELL)), ""),
+      button("＋", 1),
+      line(cell("hour", this.time.h), cell("minute", this.time.mi), ":", () => this.focusPart("hour"), () => this.focusPart("minute")),
+      button("－", -1),
     ];
   }
 

@@ -29,7 +29,7 @@ export async function collect(
 export default function waitInput(pi: ExtensionAPI) {
   pi.registerTool({
     name: "wait_input",
-    label: "等待输入",
+    label: "待输入",
     description:
       "弹出对话框，让用户依次填写继续任务所需的信息，并返回结构化结果。支持文本、数字、是/否、单选、多选、日期、时间。" +
       "返回 JSON：values 以字段 id 为键；date 为 YYYY-MM-DD，time 为 HH:MM，datetime 为带时区偏移的 ISO 8601；用户跳过的选填项为 null。",
@@ -69,7 +69,7 @@ export default function waitInput(pi: ExtensionAPI) {
 
     renderCall(args, theme) {
       const labels = Array.isArray(args.fields) ? args.fields.map((f) => f?.label ?? f?.id).filter(Boolean) : [];
-      const title = theme.fg("toolTitle", theme.bold("等待输入 ")) + theme.fg("accent", args.title ?? "");
+      const title = theme.fg("toolTitle", theme.bold("待输入 ")) + theme.fg("accent", args.title ?? "");
       return new Text(labels.length > 0 ? `${title}\n${theme.fg("dim", labels.join("、"))}` : title, 0, 0);
     },
 
